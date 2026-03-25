@@ -2,7 +2,7 @@ import http from 'node:http';
 import { Flow } from './Flow.js';
 import  {Router} from './Router.js';
 import  Context  from './Context.js';   // Context.js'de class değil export default ile yapıldığı için import default kullanıldı.
-import {PluginManager} from './PluginManager.js';
+import {PluginManager} from './plugins/PluginManager.js';
 
 
 export class App {
