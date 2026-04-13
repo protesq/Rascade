@@ -1,8 +1,7 @@
 import http from 'node:http';
 import { Flow } from './Flow.js';
-import  {Router} from './Router.js';
 import  Context  from './Context.js';   // Context.js'de class değil export default ile yapıldığı için import default kullanıldı.
-import {PluginManager} from './plugins/PluginManager.js';
+import { RouterGroup } from './RouterGroup.js';
 
 
 export class App {
@@ -28,6 +27,10 @@ export class App {
     put(path)    { return this._addRoute(path, 'PUT'); }
     patch(path)  { return this._addRoute(path, 'PATCH'); }
     delete(path) { return this._addRoute(path, 'DELETE'); }
+
+    group(prefix) {
+        return new RouterGroup(this, prefix);
+    }
 
     _addRoute(path, method) {
         const flow = new Flow(path, method);

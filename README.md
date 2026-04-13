@@ -263,6 +263,38 @@ app.get('/users/:id')
   }));
 ```
 
+### Router Grupları
+
+`app.group(prefix)` ile prefix'li route grupları oluşturulur. Grup içindeki tüm route'lara prefix otomatik eklenir.
+
+```js
+const api = app.group('/api/v1');
+
+api.get('/users').pipe(handler(...));        // → GET  /api/v1/users
+api.post('/users').pipe(handler(...));       // → POST /api/v1/users
+api.get('/users/:id').pipe(handler(...));    // → GET  /api/v1/users/:id
+```
+
+**Gruba özel middleware** `.use()` ile tanımlanır — sadece o grubun route'larına uygulanır, diğer route'lara değil.
+
+```js
+const api = app.group('/api/v1');
+api.use(auth); // yalnızca /api/v1/* route'larına uygulanır
+
+api.get('/me').pipe(handler((ctx) => ctx.state.user));
+```
+
+**İç içe gruplar** da desteklenir:
+
+```js
+const v1 = app.group('/api/v1');
+const v2 = app.group('/api/v2');
+
+const admin = v1.group('/admin'); // → /api/v1/admin/*
+admin.use(adminAuth);
+admin.get('/users').pipe(handler(...)); // → GET /api/v1/admin/users
+```
+
 ---
 
 ## Built-in Node'lar
@@ -322,6 +354,100 @@ app.get('/users')
   .pipe(transform(users => users.map(u => ({ id: u.id, name: u.name }))));
 ```
 
+### `rateLimit(options)`
+
+Belirli bir zaman penceresi içinde aynı IP'den gelen istek sayısını sınırlar. Limit aşılırsa `429 Too Many Requests` döner ve zincir durur.
+
+```js
+import { rateLimit } from './src/index.js';
+
+app.post('/login')
+  .pipe(rateLimit({ max: 5, window: '1m' }))
+  .pipe(handler(() => ({ ok: true })));
+```
+
+**Seçenekler:**
+
+| Seçenek | Varsayılan | Açıklama |
+|---|---|---|
+| `max` | `100` | Pencere içinde izin verilen maksimum istek sayısı |
+| `window` | `'1m'` | Zaman penceresi (`'30s'`, `'1m'`, `'2h'`, `'1d'`) |
+
+**Desteklenen zaman birimleri:** `s` (saniye), `m` (dakika), `h` (saat), `d` (gün)
+
+```js
+rateLimit({ max: 10,  window: '30s' }) // 30 saniyede 10 istek
+rateLimit({ max: 100, window: '1h'  }) // saatte 100 istek
+rateLimit({ max: 5,   window: '1d'  }) // günde 5 istek
+```
+
+> Her `rateLimit()` çağrısı bağımsız bir sayaç tutar. Farklı route'lara farklı limitler uygulanabilir.
+
+### `jwt(options)` ve `createToken()`
+
+JWT tabanlı kimlik doğrulama sağlar. Harici bağımlılık yoktur — `node:crypto` ile HS256 kullanılır.
+
+**`createToken(payload, secret, expiresIn)`** — imzalı JWT üretir:
+
+```js
+import { createToken } from './src/index.js';
+
+const token = createToken({ id: 1, role: 'admin' }, 'gizli', '1h');
+// → "eyJ..."
+```
+
+**`jwt(options)`** — `Authorization: Bearer <token>` header'ını doğrular. Geçerliyse payload'ı `ctx.state.user`'a yazar; geçersizse `401` döner ve zincir durur.
+
+```js
+import { jwt } from './src/index.js';
+
+app.get('/me')
+  .pipe(jwt({ secret: 'gizli' }))
+  .pipe(handler((ctx) => ctx.state.user));
+```
+
+**Tam örnek — login + korumalı route:**
+
+```js
+import { App, jwt, createToken, validate, handler } from './src/index.js';
+
+const app = new App();
+const SECRET = 'gizli';
+
+// Login: token üret
+app.post('/login')
+  .pipe(validate({ email: 'string|required|email', password: 'string|required' }))
+  .pipe(handler(async (ctx) => {
+    // kullanıcı doğrulama burada yapılır
+    const token = createToken({ id: 1, role: 'admin' }, SECRET, '1h');
+    return { token };
+  }));
+
+// Korumalı route
+app.get('/me')
+  .pipe(jwt({ secret: SECRET }))
+  .pipe(handler((ctx) => ctx.state.user));
+
+app.listen(3000);
+```
+
+**Hata durumları:**
+
+| Durum | Yanıt |
+|---|---|
+| `Authorization` header yok | `401 Unauthorized` |
+| Token formatı geçersiz | `401 Invalid token` |
+| İmza eşleşmiyor | `401 Invalid token` |
+| Token süresi dolmuş | `401 Token expired` |
+
+**Seçenekler:**
+
+| Seçenek | Zorunlu | Açıklama |
+|---|---|---|
+| `secret` | Evet | Token imzalama anahtarı |
+
+> `createToken` ile `jwt` aynı `secret` kullanmalıdır. Farklı `secret` ile üretilen token'lar doğrulamadan geçemez.
+
 ---
 
 ## Global Middleware
@@ -365,8 +491,15 @@ Yakalanmayan hatalar için default handler `500` döner.
 
 ## Plugin Sistemi
 
+Plugin'ler `app.register()` ile kaydedilir. `plugin` adında ayrı bir fonksiyon export'u yoktur — kayıt her zaman `app` üzerinden yapılır.
+
+İki format desteklenir:
+
+### 1. Fonksiyon Plugin
+
+Plugin, `(app, options)` imzalı bir fonksiyondur. `pluginName` property'si zorunludur.
+
 ```js
-// Function plugin
 const corsPlugin = (app, options) => {
   app.use(async (ctx, next) => {
     ctx.set('Access-Control-Allow-Origin', options.origin || '*');
@@ -376,8 +509,13 @@ const corsPlugin = (app, options) => {
 corsPlugin.pluginName = 'cors';
 
 app.register(corsPlugin, { origin: 'https://example.com' });
+```
 
-// Object plugin
+### 2. Object Plugin (`install` metodlu)
+
+Plugin, `pluginName` ve `install(app, options)` içeren bir nesnedir.
+
+```js
 const loggerPlugin = {
   pluginName: 'logger',
   install(app, options) {
@@ -390,6 +528,12 @@ const loggerPlugin = {
 
 app.register(loggerPlugin);
 ```
+
+### Kurallar
+
+- Her plugin'in `pluginName` property'si olmak zorundadır, aksi halde hata fırlatır.
+- Aynı isimde iki plugin kayıt edilemez (duplicate koruması vardır).
+- Plugin'ler `app.use()` aracılığıyla global middleware ekleyebilir veya `app`'e yeni metodlar tanımlayabilir.
 
 ---
 

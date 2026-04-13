@@ -11,12 +11,16 @@ export class HandlerNode extends BaseNode {
         super('HandlerNode');
         this.handler = handler;
     }
-    async execute(ctx,next){
+    async execute(ctx, next){
         const result = await this.handler(ctx);
-        if (result !== undefined && !ctx.res.headersSent) {
-            ctx.json(result);
+        if (result !== undefined) {
+            ctx.state.result = result;
         }
         await next();
+        // Zincir tamamlandıktan sonra gönder — TransformNode değiştirmiş olabilir
+        if (!ctx.res.headersSent && ctx.state.result !== undefined) {
+            ctx.json(ctx.state.result);
+        }
     }
     toFunction(){
         return async (ctx,next) => {
